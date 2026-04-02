@@ -2,9 +2,10 @@
 """
 voxtype typer helper — runs as the desktop user (homan).
 Reads text lines from stdin, types each character via UInput.
-No clipboard involved — types directly into the focused window.
+Detects system keyboard layout (XKB) to map characters correctly.
 """
 import evdev
+import subprocess
 import sys
 import time
 
@@ -12,25 +13,21 @@ EV    = evdev.ecodes.EV_KEY
 SHIFT = evdev.ecodes.KEY_LEFTSHIFT
 
 # ---------------------------------------------------------------------------
-# Character → (keycode, needs_shift) map for printable ASCII
+# Character → (keycode, needs_shift) maps per layout
 # ---------------------------------------------------------------------------
-def _build_keymap():
+def _build_keymap_us():
     e = evdev.ecodes
     m = {}
-    # a-z
     for c in 'abcdefghijklmnopqrstuvwxyz':
         code = getattr(e, f'KEY_{c.upper()}')
         m[c] = (code, False)
         m[c.upper()] = (code, True)
-    # 0-9
     num_keys = [e.KEY_0,e.KEY_1,e.KEY_2,e.KEY_3,e.KEY_4,
                 e.KEY_5,e.KEY_6,e.KEY_7,e.KEY_8,e.KEY_9]
     for i, k in enumerate(num_keys):
         m[str(i)] = (k, False)
-    # Shifted numbers
     for ch, k in zip('!@#$%^&*()', num_keys[1:] + [num_keys[0]]):
         m[ch] = (k, True)
-    # Punctuation (US layout)
     punct = {
         ' ':  (e.KEY_SPACE,      False),
         '\n': (e.KEY_ENTER,      False),
@@ -38,7 +35,6 @@ def _build_keymap():
         '.':  (e.KEY_DOT,        False),
         ',':  (e.KEY_COMMA,      False),
         '?':  (e.KEY_SLASH,      True),
-        '!':  (e.KEY_1,          True),
         "'":  (e.KEY_APOSTROPHE, False),
         '"':  (e.KEY_APOSTROPHE, True),
         '-':  (e.KEY_MINUS,      False),
@@ -57,22 +53,90 @@ def _build_keymap():
         '+':  (e.KEY_EQUAL,      True),
         '<':  (e.KEY_COMMA,      True),
         '>':  (e.KEY_DOT,        True),
-        '@':  (e.KEY_2,          True),
-        '#':  (e.KEY_3,          True),
-        '&':  (e.KEY_7,          True),
-        '%':  (e.KEY_5,          True),
         '`':  (e.KEY_GRAVE,      False),
         '~':  (e.KEY_GRAVE,      True),
-        '^':  (e.KEY_6,          True),
-        '*':  (e.KEY_8,          True),
-        '$':  (e.KEY_4,          True),
     }
     m.update(punct)
     return m
 
-KEYMAP = _build_keymap()
 
-ALL_KEYS = list({code for code, _ in KEYMAP.values()} | {SHIFT})
+def _build_keymap_de():
+    e = evdev.ecodes
+    m = {}
+    # a-z — Y and Z are swapped on German QWERTZ
+    for c in 'abcdefghijklmnopqrstuvwxyz':
+        if c == 'y':
+            code = e.KEY_Z    # physical Z key produces 'y' on German
+        elif c == 'z':
+            code = e.KEY_Y    # physical Y key produces 'z' on German
+        else:
+            code = getattr(e, f'KEY_{c.upper()}')
+        m[c] = (code, False)
+        m[c.upper()] = (code, True)
+    # 0-9
+    num_keys = [e.KEY_0,e.KEY_1,e.KEY_2,e.KEY_3,e.KEY_4,
+                e.KEY_5,e.KEY_6,e.KEY_7,e.KEY_8,e.KEY_9]
+    for i, k in enumerate(num_keys):
+        m[str(i)] = (k, False)
+    # German shifted numbers: !"§$%&/()=
+    m['!'] = (e.KEY_1, True)
+    m['"'] = (e.KEY_2, True)
+    m['$'] = (e.KEY_4, True)
+    m['%'] = (e.KEY_5, True)
+    m['&'] = (e.KEY_6, True)
+    m['/'] = (e.KEY_7, True)
+    m['('] = (e.KEY_8, True)
+    m[')'] = (e.KEY_9, True)
+    m['='] = (e.KEY_0, True)
+    # Punctuation (German layout)
+    punct = {
+        ' ':  (e.KEY_SPACE,      False),
+        '\n': (e.KEY_ENTER,      False),
+        '\t': (e.KEY_TAB,        False),
+        '.':  (e.KEY_DOT,        False),
+        ',':  (e.KEY_COMMA,      False),
+        ':':  (e.KEY_DOT,        True),     # Shift+. = :
+        ';':  (e.KEY_COMMA,      True),     # Shift+, = ;
+        '?':  (e.KEY_MINUS,      True),     # Shift+ß = ?
+        '-':  (e.KEY_SLASH,      False),    # keycode 53 = - on German
+        '_':  (e.KEY_SLASH,      True),     # Shift+- = _
+        "'":  (e.KEY_BACKSLASH,  True),     # Shift+# = '
+        '#':  (e.KEY_BACKSLASH,  False),    # # key
+        '+':  (e.KEY_RIGHTBRACE, False),    # + key (right of ü)
+        '*':  (e.KEY_RIGHTBRACE, True),     # Shift++ = *
+    }
+    m.update(punct)
+    return m
+
+
+def _detect_layout():
+    try:
+        r = subprocess.run(["localectl", "status"],
+                           capture_output=True, text=True, timeout=3)
+        for line in r.stdout.splitlines():
+            if "X11 Layout" in line:
+                layout = line.split(":")[-1].strip()
+                return layout
+    except Exception:
+        pass
+    return "us"
+
+
+# ---------------------------------------------------------------------------
+# Build keymap based on detected layout
+# ---------------------------------------------------------------------------
+LAYOUT = _detect_layout()
+if LAYOUT.startswith("de"):
+    KEYMAP = _build_keymap_de()
+    print(f"[typer] using German (de) keymap", flush=True)
+else:
+    KEYMAP = _build_keymap_us()
+    print(f"[typer] using US keymap (layout={LAYOUT})", flush=True)
+
+
+# Declare ALL keys 0–767 so udev sets ID_INPUT_KEYBOARD=1
+ALL_KEYS = list(range(768))
+
 
 # ---------------------------------------------------------------------------
 # Typing
@@ -80,7 +144,7 @@ ALL_KEYS = list({code for code, _ in KEYMAP.values()} | {SHIFT})
 def _type_text(ui: evdev.UInput, text: str) -> None:
     for ch in text:
         if ch not in KEYMAP:
-            continue  # skip unmapped characters
+            continue
         code, need_shift = KEYMAP[ch]
         if need_shift:
             ui.write(EV, SHIFT, 1); ui.syn()
