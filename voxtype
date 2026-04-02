@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# voxtype launcher — runs inside its own venv
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+exec "$SCRIPT_DIR/.venv/bin/python" "$SCRIPT_DIR/voxtype.py" "$@"
