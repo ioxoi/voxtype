@@ -1,0 +1,4 @@
+# Allow members of the sudo group to run the installed voxtype daemon without
+# an interactive password prompt. Install with:
+#   sudo install -m 0440 sudoers.d/voxtype /etc/sudoers.d/voxtype
+%sudo ALL=(root) SETENV: NOPASSWD: /home/*/.local/share/voxtype/.venv/bin/python /home/*/.local/share/voxtype/voxtype.py *
