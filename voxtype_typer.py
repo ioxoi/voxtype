@@ -104,6 +104,13 @@ def _build_keymap_de():
         '#':  (e.KEY_BACKSLASH,  False),    # # key
         '+':  (e.KEY_RIGHTBRACE, False),    # + key (right of ü)
         '*':  (e.KEY_RIGHTBRACE, True),     # Shift++ = *
+        'ü':  (e.KEY_LEFTBRACE,  False),
+        'Ü':  (e.KEY_LEFTBRACE,  True),
+        'ö':  (e.KEY_SEMICOLON,  False),
+        'Ö':  (e.KEY_SEMICOLON,  True),
+        'ä':  (e.KEY_APOSTROPHE, False),
+        'Ä':  (e.KEY_APOSTROPHE, True),
+        'ß':  (e.KEY_MINUS,      False),
     }
     m.update(punct)
     return m

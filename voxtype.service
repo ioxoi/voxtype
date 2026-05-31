@@ -1,0 +1,12 @@
+[Unit]
+Description=VoxType push-to-talk transcription
+After=graphical-session.target
+
+[Service]
+Type=simple
+ExecStart=%h/.local/share/voxtype/voxtype-launch.sh
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=default.target

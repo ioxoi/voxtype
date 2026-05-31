@@ -7,8 +7,10 @@ Fully offline. Wayland-native input via evdev + uinput.
 
 import argparse
 import asyncio
+from dataclasses import dataclass
 import logging
 import os
+import pwd
 import signal
 import subprocess
 import sys
@@ -42,7 +44,6 @@ DEFAULT_DEVICE   = "cpu"
 WHISPER_RATE     = 16_000
 CHANNELS         = 1
 TRIGGER_KEY      = evdev.ecodes.KEY_RIGHTALT     # 100
-DESKTOP_USER     = "homan"
 HERE             = Path(__file__).parent
 
 # ---------------------------------------------------------------------------
@@ -52,9 +53,72 @@ _recording      = False
 _frames         = []
 _model          = None
 _stream         = None
-_typer          = None   # Popen to voxtype_typer.py running as homan
+_typer          = None   # Popen to voxtype_typer.py running as desktop user
 _lock           = threading.Lock()
 _capture_rate   = 48_000
+_debug_logging  = False
+
+
+@dataclass(frozen=True)
+class DesktopSession:
+    user: str
+    uid: int
+    runtime_dir: str
+    display: str
+    wayland_display: str
+    xauthority: str
+    home: str
+
+
+def _home_for_user(user: str) -> str:
+    try:
+        return pwd.getpwnam(user).pw_dir
+    except KeyError:
+        return f"/home/{user}"
+
+
+def _desktop_session_from_env(env=os.environ) -> DesktopSession:
+    user = env.get("VOXTYPE_DESKTOP_USER") or env.get("SUDO_USER") or env.get("USER") or env.get("LOGNAME")
+    uid_value = env.get("VOXTYPE_DESKTOP_UID") or env.get("SUDO_UID")
+    if not user:
+        raise RuntimeError("cannot determine desktop user; set VOXTYPE_DESKTOP_USER")
+    if uid_value is None:
+        try:
+            uid = pwd.getpwnam(user).pw_uid
+        except KeyError as exc:
+            raise RuntimeError("cannot determine desktop uid; set VOXTYPE_DESKTOP_UID") from exc
+    else:
+        uid = int(uid_value)
+
+    runtime_dir = env.get("VOXTYPE_XDG_RUNTIME_DIR") or env.get("XDG_RUNTIME_DIR") or f"/run/user/{uid}"
+    wayland_display = env.get("VOXTYPE_WAYLAND_DISPLAY") or env.get("WAYLAND_DISPLAY") or "wayland-0"
+    display = env.get("VOXTYPE_DISPLAY") or env.get("DISPLAY") or ":0"
+    xauthority = env.get("VOXTYPE_XAUTHORITY") or env.get("XAUTHORITY") or _find_xauthority(runtime_dir)
+    return DesktopSession(
+        user=user,
+        uid=uid,
+        runtime_dir=runtime_dir,
+        display=display,
+        wayland_display=wayland_display,
+        xauthority=xauthority,
+        home=_home_for_user(user),
+    )
+
+
+def _find_xauthority(runtime_dir: str) -> str:
+    import glob as _glob
+
+    for pattern in (".mutter-Xwaylandauth.*", "xauth*"):
+        match = next(iter(_glob.glob(str(Path(runtime_dir) / pattern))), "")
+        if match:
+            return match
+    return ""
+
+
+def _transcription_log_message(text: str, language: str, probability: float, debug: bool = False) -> str:
+    if debug:
+        return f"transcribed {text!r} (lang={language}, prob={probability:.2f})"
+    return f"transcribed chars={len(text)} (lang={language}, prob={probability:.2f})"
 
 
 # ---------------------------------------------------------------------------
@@ -101,7 +165,14 @@ def _stop_and_transcribe():
 
         segments, info = _model.transcribe(tmp_path, beam_size=5)
         text = " ".join(s.text for s in segments).strip()
-        log.info("→ %r  (lang=%s, prob=%.2f)", text, info.language, info.language_probability)
+        log.info(
+            _transcription_log_message(
+                text,
+                info.language,
+                info.language_probability,
+                debug=_debug_logging,
+            )
+        )
 
         if text:
             _send_to_typer(text)
@@ -110,7 +181,7 @@ def _stop_and_transcribe():
 
 
 # ---------------------------------------------------------------------------
-# Typing — delegate to homan-owned typer subprocess
+# Typing — delegate to desktop-user-owned typer subprocess
 # ---------------------------------------------------------------------------
 def _send_to_typer(text: str):
     if _typer is None or _typer.poll() is not None:
@@ -123,29 +194,18 @@ def _send_to_typer(text: str):
         log.error("typer pipe broken")
 
 
-def _start_typer() -> subprocess.Popen:
+def _start_typer(session: DesktopSession) -> subprocess.Popen:
     """Launch voxtype_typer.py as the desktop user."""
-    import glob as _glob
-    xauth = next(iter(_glob.glob(f"/run/user/1000/.mutter-Xwaylandauth.*")), "")
-    env = {
-        **os.environ,
-        "WAYLAND_DISPLAY":  "wayland-0",
-        "XDG_RUNTIME_DIR":  "/run/user/1000",
-        "DISPLAY":          ":0",
-        "XAUTHORITY":       xauth,
-        "HOME":             f"/home/{DESKTOP_USER}",
-        "PYTHONUNBUFFERED": "1",
-    }
     typer_script = HERE / "voxtype_typer.py"
     venv_python  = HERE / ".venv" / "bin" / "python3"
 
     proc = subprocess.Popen(
-        ["sudo", "-u", DESKTOP_USER, "env",
-         f"WAYLAND_DISPLAY=wayland-0",
-         f"XDG_RUNTIME_DIR=/run/user/1000",
-         f"DISPLAY=:0",
-         f"XAUTHORITY={xauth}",
-         f"HOME=/home/{DESKTOP_USER}",
+        ["sudo", "-u", session.user, "env",
+         f"WAYLAND_DISPLAY={session.wayland_display}",
+         f"XDG_RUNTIME_DIR={session.runtime_dir}",
+         f"DISPLAY={session.display}",
+         f"XAUTHORITY={session.xauthority}",
+         f"HOME={session.home}",
          f"PYTHONUNBUFFERED=1",
          str(venv_python), str(typer_script)],
         stdin=subprocess.PIPE,
@@ -211,7 +271,7 @@ async def _handle_device(dev: evdev.InputDevice):
 # Main
 # ---------------------------------------------------------------------------
 def main():
-    global _model, _stream, _typer, _capture_rate  # noqa: PLW0603
+    global _model, _stream, _typer, _capture_rate, _debug_logging  # noqa: PLW0603
 
     parser = argparse.ArgumentParser(description="Push-to-talk voice-to-text for Linux")
     parser.add_argument("--model",  default=DEFAULT_MODEL,
@@ -220,12 +280,14 @@ def main():
     parser.add_argument("--debug",  action="store_true")
     args = parser.parse_args()
 
-    # Always enable debug for now to diagnose second-trigger issue
-    logging.getLogger().setLevel(logging.DEBUG)
+    _debug_logging = args.debug
+    if args.debug:
+        logging.getLogger().setLevel(logging.DEBUG)
 
-    # Start typer subprocess as homan (owns UInput + Wayland clipboard)
-    log.info("starting typer subprocess as %s…", DESKTOP_USER)
-    _typer = _start_typer()
+    # Start typer subprocess as the desktop user (owns UInput + Wayland clipboard)
+    session = _desktop_session_from_env()
+    log.info("starting typer subprocess as %s…", session.user)
+    _typer = _start_typer(session)
     _wait_for_typer_ready(_typer, timeout=3.0)
 
     # Find keyboards

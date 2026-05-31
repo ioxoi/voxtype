@@ -21,18 +21,21 @@ Uses `evdev` to read raw keyboard input (works on Wayland) and `uinput` to injec
 
 ```bash
 # Clone
-git clone https://github.com/ioxoi/voxtype
-cd voxtype
+git clone https://github.com/ioxoi/voxtype ~/.local/share/voxtype
+cd ~/.local/share/voxtype
 
 # Create virtualenv and install deps
 python3 -m venv .venv
 .venv/bin/pip install faster-whisper sounddevice scipy evdev numpy
 
 # Allow the launch script to run as root
-sudo cp sudoers.d/voxtype /etc/sudoers.d/voxtype
+sudo install -m 0440 sudoers.d/voxtype /etc/sudoers.d/voxtype
+sudo visudo -cf /etc/sudoers.d/voxtype
 
 # Install and enable the systemd user service
+mkdir -p ~/.config/systemd/user
 cp voxtype.service ~/.config/systemd/user/
+systemctl --user daemon-reload
 systemctl --user enable --now voxtype
 ```
 
@@ -49,6 +52,8 @@ systemctl --user enable --now voxtype
 ```bash
 tail -f /tmp/voxtype.log
 ```
+
+Transcribed text is not written to logs unless `--debug` is passed.
 
 ## License
 
