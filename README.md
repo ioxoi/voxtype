@@ -47,7 +47,7 @@ systemctl --user enable --now voxtype
 ## Logs
 
 ```bash
-tail -f /tmp/voxtype.log
+tail -f ~/.local/state/voxtype/voxtype.log
 ```
 
 ## License

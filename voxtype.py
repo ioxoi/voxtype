@@ -101,7 +101,14 @@ def _stop_and_transcribe():
 
         segments, info = _model.transcribe(tmp_path, beam_size=5)
         text = " ".join(s.text for s in segments).strip()
-        log.info("→ %r  (lang=%s, prob=%.2f)", text, info.language, info.language_probability)
+        if log.isEnabledFor(logging.DEBUG):
+            log.debug("transcribed text: %r", text)
+        log.info(
+            "transcribed %d chars  (lang=%s, prob=%.2f)",
+            len(text),
+            info.language,
+            info.language_probability,
+        )
 
         if text:
             _send_to_typer(text)
@@ -220,8 +227,8 @@ def main():
     parser.add_argument("--debug",  action="store_true")
     args = parser.parse_args()
 
-    # Always enable debug for now to diagnose second-trigger issue
-    logging.getLogger().setLevel(logging.DEBUG)
+    if args.debug:
+        logging.getLogger().setLevel(logging.DEBUG)
 
     # Start typer subprocess as homan (owns UInput + Wayland clipboard)
     log.info("starting typer subprocess as %s…", DESKTOP_USER)
